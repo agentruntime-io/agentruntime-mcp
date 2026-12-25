@@ -28,6 +28,32 @@ FetchFn = Callable[
 ]
 
 
+class FetchedConfig(dict):
+    """A config answer from Control, with what Control said about keeping it.
+
+    ``no_store`` is true when Control answered ``Cache-Control: no-store`` (or ``no-cache``). The config cache
+    then keeps nothing: Control sends it for a persistent agent's connector token, whose rights it checks live
+    on every call.
+    """
+
+    def __init__(self, data: Optional[Mapping[str, Any]] = None, no_store: bool = False) -> None:
+        super().__init__(data or {})
+        self.no_store = no_store
+
+
+def control_no_store(headers: Any) -> bool:
+    """Report whether a response's Cache-Control header forbids keeping the answer."""
+    if headers is None:
+        return False
+    get_all = getattr(headers, "get_all", None)
+    values = get_all("Cache-Control") if get_all else [headers.get("Cache-Control")]
+    for value in values or []:
+        for directive in str(value or "").split(","):
+            if directive.strip().lower() in ("no-store", "no-cache"):
+                return True
+    return False
+
+
 @dataclass
 class _InflightSlot:
     event: threading.Event = field(default_factory=threading.Event)
@@ -74,14 +100,21 @@ def fetch_control_config_cached(
             cfg = fetch_control_config_with_retry(
                 control_base, token, config_schema, runtime_context, timeout, fetch_fn
             )
-            put_config_cache_entry(key, cfg)
+            if getattr(cfg, "no_store", False):
+                # Control said not to keep it (a persistent agent's token): drop any older entry and keep nothing.
+                with _cache_lock:
+                    _cache.pop(key, None)
+            else:
+                put_config_cache_entry(key, cfg)
             slot.result = cfg
         except BaseException as exc:
             slot.error = exc
         finally:
-            slot.event.set()
+            # Leave the in-flight table before waking the callers that joined, so that nobody who arrives after the
+            # answer can still pick it up.
             with _cache_lock:
                 _inflight.pop(key, None)
+            slot.event.set()
     else:
         slot.event.wait()
 
