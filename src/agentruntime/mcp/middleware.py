@@ -16,7 +16,12 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from .context import attach_config_to_ctx, reset_request_context, set_request_context
 from .errors import ControlError, human_message_from_control_api_body
-from .config_cache import fetch_control_config_cached, retry_after_from_control_body
+from .config_cache import (
+    FetchedConfig,
+    control_no_store,
+    fetch_control_config_cached,
+    retry_after_from_control_body,
+)
 
 HEADER_MCP_INSTANCE_ID = "X-MCP-Instance-Id"
 # Control discover/validate probes; not supplied by AgentRuntime at runtime (instance header is).
@@ -589,6 +594,7 @@ def _fetch_control_config(
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
+            no_store = control_no_store(resp.headers)
     except urlerror.HTTPError as exc:
         body = ""
         retry_after = 0
@@ -609,17 +615,17 @@ def _fetch_control_config(
         raise ControlError(502, str(exc)) from exc
 
     if not raw:
-        return {}
+        return FetchedConfig(no_store=no_store)
     try:
         parsed = json.loads(raw)
     except Exception as exc:
         raise ControlError(502, f"invalid JSON from control: {exc}") from exc
     if isinstance(parsed, dict):
         if isinstance(parsed.get("config"), dict):
-            return parsed["config"]
+            return FetchedConfig(parsed["config"], no_store)
         if isinstance(parsed.get("data"), dict):
-            return parsed["data"]
-        return parsed
+            return FetchedConfig(parsed["data"], no_store)
+        return FetchedConfig(parsed, no_store)
     raise ControlError(502, "invalid control config response")
 
 

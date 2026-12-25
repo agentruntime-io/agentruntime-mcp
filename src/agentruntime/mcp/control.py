@@ -10,7 +10,7 @@ from urllib import error as urlerror
 from urllib import request as urlrequest
 
 from .errors import ControlError
-from .config_cache import retry_after_from_control_body
+from .config_cache import control_no_store, retry_after_from_control_body
 
 HEADER_MCP_INSTANCE_ID = "X-MCP-Instance-Id"
 HEADER_MCP_SERVER_ID = "X-MCP-Server-Id"
@@ -21,6 +21,8 @@ class ControlPayload:
     config: Dict[str, Any] = field(default_factory=dict)
     config_schema: Dict[str, Any] = field(default_factory=dict)
     bridge: Optional[Dict[str, Any]] = None
+    # True when Control answered Cache-Control: no-store (or no-cache): do not keep this answer.
+    no_store: bool = False
 
 
 def fetch_control_payload(
@@ -62,6 +64,7 @@ def fetch_control_payload(
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
+            no_store = control_no_store(resp.headers)
     except urlerror.HTTPError as exc:
         body = ""
         retry_after = 0
@@ -82,7 +85,7 @@ def fetch_control_payload(
         raise ControlError(502, str(exc)) from exc
 
     if not raw:
-        return ControlPayload()
+        return ControlPayload(no_store=no_store)
     try:
         parsed = json.loads(raw)
     except Exception as exc:
@@ -90,7 +93,7 @@ def fetch_control_payload(
     if not isinstance(parsed, dict):
         raise ControlError(502, "invalid control config response")
 
-    out = ControlPayload()
+    out = ControlPayload(no_store=no_store)
     cfg = parsed.get("config")
     if isinstance(cfg, dict):
         out.config = cfg
